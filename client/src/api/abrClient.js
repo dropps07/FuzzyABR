@@ -25,8 +25,35 @@ const ENGINE_HEALTH_URL = `${ENGINE_URL}/health`;
 // engine directly. This is that hit. Fire-and-forget — it never throws,
 // never blocks the UI, and a failure just means the server's polls keep
 // trying as before.
-export function wakeEngine() {
-  fetch(ENGINE_HEALTH_URL, { cache: 'no-store' }).catch(() => {});
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function ping(url, timeoutMs) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Retry with backoff for ~90s: a single fire-and-forget ping can land
+// while Render is still spinning the container up and get reset, after
+// which nothing re-pinged and the badge sat on "unreachable" for the
+// full 30s health-poll interval (or longer). Also pings the server's
+// own health route so a sleeping server wakes in parallel, not after
+// the engine. Resolves true once the engine answers; never throws.
+export async function wakeEngine() {
+  ping(HEALTH_URL, 30000); // wake the server too, result ignored
+  const delays = [0, 3000, 5000, 8000, 12000, 15000, 20000];
+  for (const delay of delays) {
+    if (delay) await sleep(delay);
+    if (await ping(ENGINE_HEALTH_URL, 25000)) return true;
+  }
+  return false;
 }
 
 export async function fetchDecision(payload, signal) {

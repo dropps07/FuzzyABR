@@ -110,25 +110,47 @@ function App() {
     wakeEngine();
   }, []);
 
-  // Engine health: on mount and every 30s (via the server's /api/health,
-  // which also reports whether the fuzzy engine answers).
+  // Engine health via the server's /api/health. Poll fast (3s) while
+  // not ok so the badge clears as soon as the engine wakes, slow (30s)
+  // once ok. Each check times out at 8s instead of hanging on a
+  // sleeping server. A real fuzzy decision also proves the engine is
+  // up (see effectiveHealth below), whatever the last health poll said.
+  const mountedAt = useRef(Date.now());
   useEffect(() => {
     let cancelled = false;
+    let timer;
     const check = async () => {
+      let next = 'unreachable';
+      const ctrl = new AbortController();
+      const abortTimer = setTimeout(() => ctrl.abort(), 8000);
       try {
-        const res = await fetchHealth();
-        if (!cancelled) setHealth(res.fuzzy_engine === 'ok' ? 'ok' : 'degraded');
+        const res = await fetchHealth(ctrl.signal);
+        next = res.fuzzy_engine === 'ok' ? 'ok' : 'degraded';
       } catch {
-        if (!cancelled) setHealth('unreachable');
+        next = 'unreachable';
+      } finally {
+        clearTimeout(abortTimer);
       }
+      if (cancelled) return;
+      setHealth(next);
+      timer = setTimeout(check, next === 'ok' ? 30000 : 3000);
     };
     check();
-    const timer = setInterval(check, 30000);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
   }, []);
+
+  // First ~90s after load, "not ok yet" most likely means Render free
+  // tier is waking the engine/server — say that honestly instead of
+  // "Engine unreachable", and only show the wake popup after that.
+  const waking =
+    health !== 'ok' &&
+    source !== 'fuzzy_engine' &&
+    now - mountedAt.current < 90000;
+  const effectiveHealth =
+    source === 'fuzzy_engine' ? 'ok' : waking ? 'waking' : health;
 
   // Once the engine answers again, the popup may show again on the next
   // outage — a dismiss only lasts while this outage lasts.
@@ -170,17 +192,19 @@ function App() {
           <p className="subtitle">A fuzzy-logic bitrate controller, deciding video quality every 3 seconds.</p>
         </div>
         <div className="health-wrap">
-          <span className={`health health-${health}`} title="Engine health (server /api/health)">
+          <span className={`health health-${effectiveHealth}`} title="Engine health (server /api/health)">
             <span className="health-dot" />
-            {health === 'ok'
+            {effectiveHealth === 'ok'
               ? 'Engine ok'
-              : health === 'degraded'
-                ? 'Engine unreachable'
-                : health === 'unreachable'
-                  ? 'Server unreachable'
-                  : 'Checking…'}
+              : effectiveHealth === 'waking'
+                ? 'Waking engine…'
+                : effectiveHealth === 'degraded'
+                  ? 'Engine unreachable'
+                  : effectiveHealth === 'unreachable'
+                    ? 'Server unreachable'
+                    : 'Checking…'}
           </span>
-          {health === 'degraded' && !wakePopupDismissed && (
+          {effectiveHealth === 'degraded' && !wakePopupDismissed && (
             <div className="wake-popup" role="alert">
               <button
                 className="wake-popup-close"

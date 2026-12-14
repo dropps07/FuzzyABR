@@ -20,12 +20,19 @@ export function useAbrEngine({ bandwidth, delay, getBuffer }) {
 
   useEffect(() => {
     const ctrl = new AbortController();
+    // One decision in flight at a time. While the engine wakes, a poll
+    // can take up to ~30s (server timeout); without this guard the 3s
+    // interval stacked ~10 concurrent requests on the waking engine
+    // and their out-of-order replies flickered the source badge.
+    let inFlight = false;
 
     const tick = async () => {
+      if (inFlight) return;
       const { bandwidth, delay, getBuffer } = inputs.current;
       const buffer = getBuffer();
       if (buffer === null) return; // player not ready yet
 
+      inFlight = true;
       try {
         const res = await fetchDecision({ bandwidth, buffer, delay }, ctrl.signal);
         const entry = {
@@ -43,6 +50,8 @@ export function useAbrEngine({ bandwidth, delay, getBuffer }) {
       } catch (err) {
         if (err.name === 'AbortError') return;
         setSource('unreachable');
+      } finally {
+        inFlight = false;
       }
     };
 

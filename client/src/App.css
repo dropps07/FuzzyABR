@@ -87,6 +87,9 @@ body {
 .health-degraded .health-dot { background: #f59e0b; }
 .health-unreachable { color: #ef4444; }
 .health-unreachable .health-dot { background: #ef4444; }
+.health-waking { color: #f59e0b; }
+.health-waking .health-dot { background: #f59e0b; animation: health-pulse 1s ease-in-out infinite; }
+@keyframes health-pulse { 50% { opacity: 0.35; } }
 
 /* Badge + wake-up popup, stacked on the right of the header. The popup
    only shows while the engine is unreachable (see App.jsx) — a small
@@ -238,6 +241,28 @@ body {
 }
 
 .now-playing-error { border-color: rgba(245,158,11,0.5); }
+
+/* Stream source switcher, under the video (video size/position unchanged). */
+.stream-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.stream-switcher button {
+  padding: 6px 12px;
+  border: 1px solid #262626;
+  border-radius: 999px;
+  background: #0a0a0a;
+  color: #a3a3a3;
+  font-size: 12px;
+  cursor: pointer;
+}
+.stream-switcher button.active {
+  color: #fff;
+  border-color: #525252;
+  background: #171717;
+}
 
 .now-playing-badge {
   flex-shrink: 0;

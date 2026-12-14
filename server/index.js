@@ -13,6 +13,11 @@ const FUZZY_ENGINE_URL = process.env.FUZZY_ENGINE_URL || 'http://127.0.0.1:5001'
 // Render free tier: a sleeping engine needs ~13s to wake, so a 2s timeout
 // abandoned the wake-up and every retry started the wait over.
 const ENGINE_TIMEOUT_MS = 30000;
+// Health checks must answer fast: with the 30s decision timeout the
+// badge sat on "Checking..." for half a minute while the engine woke.
+// 5s is plenty for an awake engine; a waking one reports unreachable
+// and the client re-polls every 3s until it answers.
+const HEALTH_TIMEOUT_MS = 5000;
 
 app.use(cors());
 app.use(express.json());
@@ -27,7 +32,16 @@ function logEvent(entry) {
 }
 
 app.post('/api/network-status', async (req, res) => {
-  const { bandwidth, buffer, delay } = req.body;
+  const { bandwidth, buffer, delay } = req.body || {};
+  const inputs = { bandwidth, buffer, delay };
+  const valid = Object.values(inputs).every(
+    (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0
+  );
+  if (!valid) {
+    return res.status(400).json({
+      error: 'bandwidth, buffer and delay must be non-negative numbers',
+    });
+  }
 
   try {
     const response = await axios.post(`${FUZZY_ENGINE_URL}/get-quality`, {
@@ -49,7 +63,7 @@ app.post('/api/network-status', async (req, res) => {
 
 app.get('/api/health', async (req, res) => {
   try {
-    await axios.get(`${FUZZY_ENGINE_URL}/health`, { timeout: ENGINE_TIMEOUT_MS });
+    await axios.get(`${FUZZY_ENGINE_URL}/health`, { timeout: HEALTH_TIMEOUT_MS });
     res.json({ server: 'ok', fuzzy_engine: 'ok' });
   } catch (err) {
     res.json({ server: 'ok', fuzzy_engine: 'unreachable' });

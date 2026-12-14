@@ -1,57 +1,124 @@
 import { useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 
-// Live Red Bull TV channel (motorsport, racing, bikes, cars, Air Race).
-// Public HLS master playlist, 6 adaptive levels (180p–1080p), CORS open —
-// verified live 2026-11-14. The ladder shows this stream's real levels.
-const STREAM_URL = 'https://rbmn-live.akamaized.net/hls/live/590964/BoRB-AT/master.m3u8';
+// Stream sources, most reliable first. The old default (Red Bull TV
+// live) died silently: its master playlist still answers 200, but it is
+// stale (last modified 2026-11-14) and every variant playlist 404s, so
+// the ladder loaded and playback never started (verified 2026-12-15).
+// Default is now Mux's public Big Buck Bunny test stream (5 levels,
+// 184p-1080p, CORS open, variant + segments verified 200), with
+// Unified Streaming's Tears of Steel as automatic fallback. Red Bull
+// stays selectable in case the channel comes back.
+export const STREAM_SOURCES = [
+  {
+    id: 'safari',
+    label: 'Safari (live)',
+    url: 'https://dqga3jatxofgx.cloudfront.net/WildEarth.m3u8',
+  },
+  {
+    id: 'cars',
+    label: 'Cars (live)',
+    url: 'https://amg01258-raycomsports-powernationau-samsungau-18bwc.amagi.tv/playlist.m3u8',
+  },
+  {
+    id: 'bbb',
+    label: 'Big Buck Bunny',
+    url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+  },
+  {
+    id: 'tos',
+    label: 'Tears of Steel',
+    url: 'https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8',
+  },
+  {
+    id: 'redbull',
+    label: 'Red Bull TV (live)',
+    url: 'https://rbmn-live.akamaized.net/hls/live/590964/BoRB-AT/master.m3u8',
+  },
+];
 
 export default function VideoPlayer({ videoRef, selectedQuality, onLevelsChange, onLevelChange }) {
   const hlsRef = useRef(null);
   const [levels, setLevels] = useState([]);
   const [currentLevel, setCurrentLevel] = useState(null);
   const [streamError, setStreamError] = useState(false);
+  const [sourceIndex, setSourceIndex] = useState(0);
+  const [notice, setNotice] = useState(null);
 
-  // Set up hls.js once, on mount.
+  // (Re)create hls.js whenever the chosen source changes. On a fatal
+  // error: recover in place first (network -> startLoad, media ->
+  // recoverMediaError, each capped), then fall through to the next
+  // source automatically, and only show the error banner when every
+  // source has failed.
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
+    setStreamError(false);
+    setCurrentLevel(null);
 
     if (Hls.isSupported()) {
       const hls = new Hls();
       hlsRef.current = hls;
-      hls.loadSource(STREAM_URL);
+      let networkRetries = 0;
+      let mediaRetries = 0;
+      hls.loadSource(STREAM_SOURCES[sourceIndex].url);
       hls.attachMedia(video);
 
       hls.on(Hls.Events.MANIFEST_PARSED, (event, data) => {
         setLevels(data.levels);
         if (onLevelsChange) onLevelsChange(data.levels);
-        video.play().catch(() => {}); // autoplay can be blocked, that's fine
+        video.muted = true; // muted autoplay is allowed; unmuted is not
+        video.play().catch(() => {});
       });
 
-      // This is the visible proof the fuzzy decision is actually doing
-      // something - every real quality switch shows up here, not just
-      // a number changing somewhere off-screen.
       hls.on(Hls.Events.LEVEL_SWITCHED, (event, data) => {
         setCurrentLevel(data.level);
         if (onLevelChange) onLevelChange(data.level);
       });
 
-      // A fatal error means hls.js has stopped — a live channel can drop
-      // out. Say so plainly instead of leaving "Loading stream..." forever.
-      // Non-fatal errors are left alone so hls.js can recover on its own.
       hls.on(Hls.Events.ERROR, (event, data) => {
-        if (data.fatal) {
+        if (!data.fatal) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 2) {
+          networkRetries += 1;
+          hls.startLoad();
+          return;
+        }
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 1) {
+          mediaRetries += 1;
+          hls.recoverMediaError();
+          return;
+        }
+        if (sourceIndex < STREAM_SOURCES.length - 1) {
+          setNotice(
+            `${STREAM_SOURCES[sourceIndex].label} unavailable — switched to ${STREAM_SOURCES[sourceIndex + 1].label}.`
+          );
+          setSourceIndex(sourceIndex + 1);
+        } else {
           setStreamError(true);
         }
       });
 
-      return () => hls.destroy();
+      return () => {
+        hls.destroy();
+        if (hlsRef.current === hls) hlsRef.current = null;
+      };
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
       // Safari has native HLS support, no hls.js needed.
-      video.src = STREAM_URL;
+      video.src = STREAM_SOURCES[sourceIndex].url;
+      const onError = () => {
+        if (sourceIndex < STREAM_SOURCES.length - 1) {
+          setNotice(
+            `${STREAM_SOURCES[sourceIndex].label} unavailable — switched to ${STREAM_SOURCES[sourceIndex + 1].label}.`
+          );
+          setSourceIndex(sourceIndex + 1);
+        } else {
+          setStreamError(true);
+        }
+      };
+      video.addEventListener('error', onError);
+      return () => video.removeEventListener('error', onError);
     }
-  }, [videoRef, onLevelsChange, onLevelChange]);
+  }, [videoRef, onLevelsChange, onLevelChange, sourceIndex]);
 
   // Whenever the fuzzy engine's decision changes, map it to the
   // closest available HLS quality level and switch to it.
@@ -79,7 +146,22 @@ export default function VideoPlayer({ videoRef, selectedQuality, onLevelsChange,
 
   return (
     <div className="video-wrapper">
-      <video ref={videoRef} controls muted style={{ width: '100%', maxWidth: '720px' }} />
+      <video ref={videoRef} controls muted playsInline style={{ width: '100%', maxWidth: '720px' }} />
+      <div className="stream-switcher" role="group" aria-label="Stream source">
+        {STREAM_SOURCES.map((source, i) => (
+          <button
+            key={source.id}
+            type="button"
+            className={i === sourceIndex ? 'active' : ''}
+            onClick={() => {
+              setNotice(null);
+              setSourceIndex(i);
+            }}
+          >
+            {source.label}
+          </button>
+        ))}
+      </div>
       <div className={`now-playing${streamError ? ' now-playing-error' : ''}`} role="status">
         <span className="now-playing-badge" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none">
@@ -94,10 +176,12 @@ export default function VideoPlayer({ videoRef, selectedQuality, onLevelsChange,
         </span>
         <span className="now-playing-text">
           {streamError
-            ? 'Stream unavailable right now — it\u2019s a live channel, try reloading the page.'
-            : playingLevel
-              ? `Now playing: ${playingLevel.height}p`
-              : 'Loading stream...'}
+            ? 'All streams unavailable right now — try reloading the page.'
+            : notice
+              ? notice
+              : playingLevel
+                ? `Now playing: ${playingLevel.height}p`
+                : 'Loading stream...'}
         </span>
       </div>
     </div>
